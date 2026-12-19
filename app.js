@@ -4,10 +4,10 @@ var CFG = window.PLAN_CONFIG || {};
 var DEF = window.PLAN_DEFAULTS;
 var DEMO = !(CFG.url && CFG.key);
 var sb = null, chan = null;
-var S = {members: [], steps: [], tasks: [], verify: [], miles: [], lines: [], savings: [], settings: {}};
+var S = {members: [], steps: [], tasks: [], verify: [], miles: [], lines: [], savings: [], decisions: [], settings: {}};
 var ME = {email: "", role: "a"};
 var editMode = false, loaded = false, online = false;
-var TABLES = ["steps", "tasks", "verify", "miles", "lines", "savings"];
+var TABLES = ["steps", "tasks", "verify", "miles", "lines", "savings", "decisions"];
 var openSet = {};
 
 /* ---------- helpers ---------- */
@@ -37,9 +37,12 @@ function num(v) { var n = parseFloat(String(v == null ? "" : v).replace(/,/g, ""
 function reduce() { try { return matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) { return false; } }
 function uid() { return (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : "x" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
 function cfg(k, d) { var v = S.settings[k]; return (v === undefined || v === null || v === "") ? d : v; }
-function ymInfo(ym) { var y = +ym.slice(0, 4), m = +ym.slice(5, 7); return {text: "لحد " + AR_MON[m - 1] + " " + y, end: new Date(y, m, 0)}; }
-function mIdxYM(ym) { var y = +ym.slice(0, 4), m = +ym.slice(5, 7); return Math.max(0, Math.min(39, (y - 2027) * 12 + (m - 1) - 2)); }
-function monthIdx(d) { return Math.max(0, Math.min(39, (d.getFullYear() - 2027) * 12 + d.getMonth() - 2)); }
+function ymInfo(ym, flex) { var y = +ym.slice(0, 4), m = +ym.slice(5, 7); return {text: (flex ? "هدف ~ " : "لحد ") + AR_MON[m - 1] + " " + y, end: new Date(y, m, 0)}; }
+function baseYM() { var s = String(cfg("startYM", "2027-03")); return {y: +s.slice(0, 4), m: +s.slice(5, 7)}; }
+function startDate() { var b = baseYM(); return new Date(b.y, b.m - 1, 1); }
+function ymLabel(i, short) { var b = baseYM(), t = b.y * 12 + (b.m - 1) + i, y = Math.floor(t / 12); return AR_MON[t % 12] + " " + (short ? String(y).slice(2) : y); }
+function mIdxYM(ym) { var b = baseYM(), y = +ym.slice(0, 4), m = +ym.slice(5, 7); return Math.max(0, Math.min(39, (y - b.y) * 12 + (m - b.m))); }
+function monthIdx(d) { var b = baseYM(); return Math.max(0, Math.min(39, (d.getFullYear() - b.y) * 12 + (d.getMonth() + 1 - b.m))); }
 function chip(text, cls, id) { return h("span", {class: "chip tn " + (cls || ""), text: text, id: id}); }
 function icon(path, sz) { var s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", "i"); if (sz) { s.style.width = sz + "px"; s.style.height = sz + "px"; } s.innerHTML = path; return s; }
 var P_EDIT = '<path d="M4 20h4L19 9l-4-4L4 16z"/>', P_DEL = '<path d="M6 6l12 12M18 6L6 18"/>', P_PLUS = '<path d="M12 5v14M5 12h14"/>';
@@ -75,15 +78,42 @@ function curStep() {
   for (var i = 0; i < a.length; i++) { if (!stepPast(a[i])) return a[i]; }
   return a[a.length - 1];
 }
-function stepIdx(p) { if (!p.end_d || p.end_d < "2027-03-01" || p.end_d > "2030-06-30") return -1; return monthIdx(D(p.end_d)); }
+function stepIdx(p) { if (!p.end_d) return -1; var b = baseYM(), e = D(p.end_d), i = (e.getFullYear() - b.y) * 12 + (e.getMonth() + 1 - b.m); return (i < 0 || i > 39) ? -1 : i; }
 
 /* ---------- savings model ---------- */
 function wedLines() { return S.lines.filter(function (l) { return l.grp === "wedding"; }).sort(function (a, b) { return a.pos - b.pos; }); }
 function lineVal(l) { return l.m === "mahr" ? num(cfg("mahrAdv", 5000)) * num(cfg("jodUsd", 1.41)) : num(l.a); }
 function target() { return wedLines().reduce(function (a, l) { return a + lineVal(l); }, 0) || 14100; }
+function decSorted() { return S.decisions.slice().sort(function (a, b) { return (a.pos - b.pos) || String(a.title).localeCompare(b.title); }); }
+function decOpts(d) {
+  return String(d.opts || "").split("\n").map(function (ln) {
+    if (!ln.trim()) return null;
+    var p = ln.split("|");
+    return {l: (p[0] || "").trim(), c: num(p[1]), n: p.slice(2).join("|").trim()};
+  }).filter(Boolean);
+}
+function decCost(d) {
+  var o = decOpts(d); if (!o.length) return 0;
+  if (d.chosen >= 0 && o[d.chosen]) return o[d.chosen].c;
+  return Math.max.apply(null, o.map(function (x) { return x.c; }));
+}
+function phase1() {
+  var fixed = S.lines.filter(function (l) { return l.grp === "engage"; }).reduce(function (a, l) { return a + num(l.a); }, 0);
+  var buf = num(cfg("bufferPct", 15)), hi = 0, lo = 0, n = 0, dn = 0;
+  decSorted().forEach(function (d) {
+    var o = decOpts(d); if (!o.length) return;
+    var mx = Math.max.apply(null, o.map(function (x) { return x.c; })), mn = Math.min.apply(null, o.map(function (x) { return x.c; }));
+    if (mx <= 0) return;
+    n++;
+    if (d.chosen >= 0 && o[d.chosen]) { dn++; hi += o[d.chosen].c; lo += o[d.chosen].c; } else { hi += mx; lo += mn; }
+  });
+  var k = 1 + buf / 100;
+  return {fixed: fixed, dec: hi, buf: buf, bufAmt: (fixed + hi) * buf / 100, goal: (fixed + hi) * k, low: (fixed + lo) * k, decided: dn, total: n};
+}
 function model(F, post, rate) {
-  var base = num(cfg("saveBase", 110)), fl = F / rate, bal = 0, out = [], ded = new Array(40).fill(0);
-  S.lines.forEach(function (l) { if (l.grp === "engage") ded[l.m ? mIdxYM(l.m) : 10] += num(l.a); });
+  var base = num(cfg("saveBase", 110)), fl = F / rate, bal = 0, out = [], ded = new Array(40).fill(0), kk = 1 + num(cfg("bufferPct", 15)) / 100;
+  S.lines.forEach(function (l) { if (l.grp === "engage") ded[l.m ? mIdxYM(l.m) : 10] += num(l.a) * kk; });
+  S.decisions.forEach(function (d) { var c = decCost(d); if (c > 0) ded[d.m ? mIdxYM(d.m) : 10] += c * kk; });
   for (var i = 0; i < 40; i++) {
     var add = i <= 3 ? base : (i <= 27 ? base + fl : post + fl * 0.5);
     bal += add - ded[i]; out.push(bal);
@@ -156,7 +186,7 @@ var rq = false;
 function schedule() { if (rq) return; rq = true; requestAnimationFrame(function () { rq = false; renderAll(); }); }
 function renderAll() {
   if (!loaded) return;
-  renderHome(); renderPlan(); renderMoney(); renderVerify(); updateConn();
+  renderHome(); renderPlan(); renderDecide(); renderMoney(); renderVerify(); updateConn();
   $("editTgl").setAttribute("aria-pressed", editMode ? "true" : "false"); $("editTgl").textContent = editMode ? "تم" : "تعديل";
   document.body.classList.toggle("editing", editMode);
 }
@@ -170,8 +200,9 @@ function checkItem(t, opts) {
   inp.checked = !!t.done;
   var tt = h("span", {class: "tt"}, [t.txt]);
   if (t.due) {
-    var di = ymInfo(t.due), sm = h("small", {text: di.text});
-    if (di.end < NOW && !t.done) sm.className = "late";
+    var stp = S.steps.filter(function (x) { return x.id === t.step_id; })[0], flex = !(stp && stp.end_d);
+    var di = ymInfo(t.due, flex), sm = h("small", {text: di.text});
+    if (!flex && di.end < NOW && !t.done) sm.className = "late";
     tt.appendChild(sm);
   }
   var it = h("div", {class: "it"}, [h("label", null, [inp, tt]), h("span", {class: "own " + (t.own === "us" ? "us" : t.own === ME.role ? "me" : "her"), text: ownLabel(t.own)})]);
@@ -190,7 +221,7 @@ async function seed() {
   var b = $("seedBtn"); if (b) { b.disabled = true; b.textContent = "عم يتحمّل..."; }
   var ts = new Date().toISOString(), by = ME.email || "demo";
   function wrap(a) { return a.map(function (r) { return Object.assign({}, r, {updated_by: by, updated_at: ts}); }); }
-  if (!sb) { DEF.steps.forEach(function (r) { applyLocal("steps", "UPSERT", r); }); DEF.tasks.forEach(function (r) { applyLocal("tasks", "UPSERT", r); }); DEF.verify.forEach(function (r) { applyLocal("verify", "UPSERT", r); }); DEF.miles.forEach(function (r) { applyLocal("miles", "UPSERT", r); }); DEF.lines.forEach(function (r) { applyLocal("lines", "UPSERT", r); }); S.settings = DEF.settings; schedule(); return; }
+  if (!sb) { DEF.steps.forEach(function (r) { applyLocal("steps", "UPSERT", r); }); DEF.tasks.forEach(function (r) { applyLocal("tasks", "UPSERT", r); }); DEF.verify.forEach(function (r) { applyLocal("verify", "UPSERT", r); }); DEF.miles.forEach(function (r) { applyLocal("miles", "UPSERT", r); }); DEF.lines.forEach(function (r) { applyLocal("lines", "UPSERT", r); }); (DEF.decisions || []).forEach(function (r) { applyLocal("decisions", "UPSERT", r); }); S.settings = DEF.settings; schedule(); return; }
   var errs = [];
   for (var T of ["steps", "tasks", "verify", "miles", "lines"]) {
     var r = await sb.from(T).upsert(wrap(DEF[T]), {onConflict: "id", ignoreDuplicates: true});
@@ -247,17 +278,16 @@ function renderHome() {
     ]));
   });
   box.appendChild(h("div", {class: "card"}, [h("h2", {text: "الخطوات بالترتيب"}), sl]));
-  /* savings snapshot */
-  var T = target(), act = sumSav(), pc2 = Math.max(0, Math.min(100, act / T * 100));
-  var cc = cur(), plan = model(cc.F, cc.post, cc.rate), started = NOW >= D("2027-03-01"), planNow = started ? plan[monthIdx(NOW)] : 0, diff = act - planNow;
+  /* savings snapshot (phase 1) */
+  var P1 = phase1(), act = sumSav(), pc2 = Math.max(0, Math.min(100, P1.goal ? act / P1.goal * 100 : 0));
   var ring = '<svg viewBox="0 0 92 92" aria-hidden="true"><circle class="bg" cx="46" cy="46" r="38"/><circle class="fg" cx="46" cy="46" r="38" stroke-dasharray="238.76" stroke-dashoffset="' + (238.76 * (1 - pc2 / 100)).toFixed(1) + '"/></svg>';
   var rg = h("div", {class: "ring", html: ring}); rg.appendChild(h("b", {class: "tn", text: Math.round(pc2) + "%"}));
   box.appendChild(h("div", {class: "card"}, [
-    h("div", {class: "between", style: "margin-bottom:12px"}, [h("h2", {style: "margin:0", text: "الادخار"}), chip(!started ? "نبدأ Mar 2027" : diff >= 0 ? "على المسار" : "ورا شوي", !started ? "" : diff >= 0 ? "ok" : (diff > -300 ? "warn" : "bad"))]),
+    h("div", {class: "between", style: "margin-bottom:12px"}, [h("h2", {style: "margin:0", text: "ادخار المرحلة الأولى"}), chip("قررتوا " + P1.decided + "/" + P1.total, P1.total && P1.decided === P1.total ? "ok" : "warn")]),
     h("div", {class: "moneyrow"}, [rg, h("div", {style: "min-width:0"}, [
       h("div", {class: "tn", style: "font-size:22px;font-weight:800;line-height:1.2", text: fmt(act) + " $"}),
-      h("div", {class: "mut sm", text: "من هدف " + fmt(T) + " $ عند الزواج"}),
-      h("div", {class: "sm", style: "margin-top:6px", text: "المخطط لهالشهر: " + fmt(planNow) + " $"})])])
+      h("div", {class: "mut sm", text: "من هدف " + fmt(P1.goal) + " $ (سفرك + الخطبة)"}),
+      h("div", {class: "sm", style: "margin-top:6px", text: "الهدف الكامل عند الزواج: " + fmt(target()) + " $"})])])
   ]));
   /* details */
   var adv = num(cfg("mahrAdv", 5000)), def = num(cfg("mahrDef", 5000)), jod = num(cfg("jodUsd", 1.41));
@@ -265,7 +295,9 @@ function renderHome() {
     bx("المهر", fmt(adv + def) + " دينار", fmt(adv) + " مقدّم + " + fmt(def) + " مؤخّر"),
     bx("المقدّم بالدولار", "≈ " + fmt(adv * jod) + " $", "يُدفع عند العقد"),
     bx("فريلانس مستهدف", cfg("freeTxt", "15–20 ألف"), "ليرة شهرياً"),
-    bx("الدخل للعيش معاً", cfg("multTxt", "≈ 2.5×"), "من الحد الأدنى")
+    bx("الدخل للعيش معاً", cfg("multTxt", "≈ 2.5×"), "من الحد الأدنى"),
+    bx("هدف المرحلة الأولى", "≈ " + fmt(phase1().goal) + " $", "سفرك + الخطبة"),
+    bx("هامش الطوارئ", fmt(num(cfg("bufferPct", 15))) + "%", "فوق كل التكاليف")
   ]);
   var ml = h("div");
   S.miles.slice().sort(function (a, b) { return a.d < b.d ? -1 : 1; }).forEach(function (m) {
@@ -294,7 +326,7 @@ function renderPlan() {
     h("span", {class: "lbl", text: "الخطوة الحالية"}),
     h("div", {class: "bigrow"}, [h("b", {class: "big", text: String(idx + 1)}), h("span", {text: "من " + steps.length})]),
     h("h2", {text: p.title}),
-    h("p", {class: "desc", text: s.d + " من " + s.n + " مهام · العقد المستهدف بعد " + fmt(Math.max(0, dayDiff(NOW, D(lastMile())))) + " يوم"}),
+    h("p", {class: "desc", text: s.d + " من " + s.n + " مهام" + (lastMile() ? " · أبعد موعد ثابت (" + arDate(D(lastMile())) + ") بعد " + fmt(Math.max(0, dayDiff(NOW, D(lastMile())))) + " يوم" : "")}),
     h("button", {type: "button", class: "btn white", onclick: function () { editTask(null, p.id); }, text: "مهمة جديدة"})
   ]));
   var sp = h("div", {class: "stepper"});
@@ -319,7 +351,7 @@ function renderPlan() {
       h("p", {class: "goal", text: q.goal || ""}),
       h("div", {class: "sech", text: "شو نعمل، بالترتيب"}), ch,
       h("div", {class: "endbox"}, [h("b", {text: "تنتهي لما"}), q.done_txt || "-", h("div", {class: "fb"}, [h("b", {text: "وإذا ما صار: "}), q.fb || "-"])]),
-      h("div", {class: "moneyline"}, [h("span", {text: "الرصيد المتوقع بنهاية الخطوة"}), h("b", {class: "tn", text: stepIdx(q) >= 0 ? fmt(plan[stepIdx(q)]) + " $" : "-"})]),
+      stepIdx(q) >= 0 ? h("div", {class: "moneyline"}, [h("span", {text: "الرصيد المتوقع بنهاية الخطوة"}), h("b", {class: "tn", text: fmt(plan[stepIdx(q)]) + " $"})]) : (qi === 0 ? h("div", {class: "moneyline"}, [h("span", {text: "ادخارنا / هدف سفرك + الخطبة"}), h("b", {class: "tn", text: fmt(sumSav()) + " / " + fmt(phase1().goal) + " $"})]) : null),
       h("div", {class: "bar"}, [h("i", {style: "width:" + (st2.n ? st2.d / st2.n * 100 : 0) + "%"})])
     ];
     if (editMode) bodyKids.push(h("div", {class: "row"}, [actionBtn("＋ مهمة", function () { editTask(null, q.id); }, true), actionBtn("تعديل الخطوة", function () { editStep(q); }, true)]));
@@ -328,9 +360,9 @@ function renderPlan() {
   });
   box.appendChild(list);
   if (editMode) box.appendChild(actionBtn("＋ خطوة جديدة", function () { editStep(null); }));
-  box.appendChild(h("p", {class: "mut sm", style: "padding:0 4px"}, [h("span", {class: "own me", style: "margin-inline-end:4px", text: "أنا"}), h("span", {class: "own her", style: "margin-inline-end:4px", text: nameOfRole(partnerRole())}), h("span", {class: "own us", style: "margin-inline-end:4px", text: "نحنا"}), " مين مسؤول. المهام مرتبة حسب الموعد. الأحمر يعني تأخرت."]));
+  box.appendChild(h("p", {class: "mut sm", style: "padding:0 4px"}, [h("span", {class: "own me", style: "margin-inline-end:4px", text: "أنا"}), h("span", {class: "own her", style: "margin-inline-end:4px", text: nameOfRole(partnerRole())}), h("span", {class: "own us", style: "margin-inline-end:4px", text: "نحنا"}), " مين مسؤول. المهام مرتبة حسب الموعد. الخطوات المرنة (بدون تاريخ) مواعيدها تقريبية، والأحمر بس للخطوات الثابتة."]));
 }
-function lastMile() { var m = S.miles.slice().sort(function (a, b) { return a.d < b.d ? 1 : -1; })[0]; return m ? m.d : "2030-08-01"; }
+function lastMile() { var m = S.miles.slice().sort(function (a, b) { return a.d < b.d ? 1 : -1; })[0]; return m ? m.d : null; }
 
 /* ---------- MONEY ---------- */
 function chart(plan, act) {
@@ -339,7 +371,9 @@ function chart(plan, act) {
   var x = function (i) { return L + pw * i / 39; }, y = function (v) { return Tp + ph * (1 - Math.max(0, v) / mx); };
   var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" xmlns="http://www.w3.org/2000/svg">';
   for (var g = 0; g <= 4; g++) { var v = mx * g / 4; s += '<line class="grid" x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) + '"/><text x="' + (L - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + (Math.round(v / 100) / 10) + 'k</text>'; }
-  [[0, "Mar 27"], [10, "Jan 28"], [27, "Jun 29"], [39, "Jun 30"]].forEach(function (t) { s += '<text x="' + x(t[0]) + '" y="' + (H - 8) + '" text-anchor="middle">' + t[1] + '</text>'; });
+  [0, 10, 27, 39].forEach(function (i) { s += '<text x="' + x(i) + '" y="' + (H - 8) + '" text-anchor="middle">' + ymLabel(i, true) + '</text>'; });
+  var G1 = phase1().goal;
+  if (G1 > 0) s += '<line class="tg1" x1="' + L + '" x2="' + (W - R) + '" y1="' + y(G1) + '" y2="' + y(G1) + '"/><text class="tl-1" x="' + (L + 6) + '" y="' + (y(G1) - 6) + '">المرحلة 1: ' + fmt(G1) + ' $</text>';
   var pts = plan.map(function (v, i) { return x(i).toFixed(1) + "," + y(v).toFixed(1); }).join(" ");
   s += '<line class="tgt" x1="' + L + '" x2="' + (W - R) + '" y1="' + y(T) + '" y2="' + y(T) + '"/><text class="tl-t" x="' + (L + 6) + '" y="' + (y(T) - 6) + '">الهدف ' + fmt(T) + ' $</text>';
   s += '<polyline class="ln" points="' + pts + '"/><text x="' + (x(39) - 6) + '" y="' + (y(plan[39]) - 10) + '" text-anchor="end">' + fmt(plan[39]) + ' $</text>';
@@ -363,20 +397,78 @@ function lineRow(l, cells) {
 }
 function grpLines(g) { return S.lines.filter(function (l) { return l.grp === g; }).sort(function (a, b) { return a.pos - b.pos; }); }
 function addLineBtn(g) { return editMode ? h("div", {style: "margin-top:8px"}, [actionBtn("＋ سطر", function () { editLine(g, null); }, true)]) : null; }
+function plainRow(cells) {
+  var tr = h("tr", null, cells.map(function (c, i) { return h("td", {class: i ? "n tn" : "", text: c}); }));
+  if (editMode) tr.appendChild(h("td"));
+  return tr;
+}
+function phase1Table() {
+  var P = phase1(), rows = grpLines("engage").map(function (l) { return lineRow(l, [l.label + (l.m ? " (" + AR_MON[+l.m.slice(5, 7) - 1] + " " + l.m.slice(0, 4) + ")" : ""), fmt(num(l.a))]); });
+  decSorted().forEach(function (d) {
+    var o = decOpts(d), mx = o.length ? Math.max.apply(null, o.map(function (x) { return x.c; })) : 0;
+    if (mx <= 0) return;
+    var ch = d.chosen >= 0 && o[d.chosen];
+    rows.push(plainRow([d.title + (ch ? ": " + ch.l : " (لسا ما قررتوا، محسوب الأغلى)"), fmt(decCost(d))]));
+  });
+  rows.push(plainRow(["هامش طوارئ " + P.buf + "%", fmt(P.bufAmt)]));
+  var tot = h("tr", {class: "tot"}, [h("td", {text: "المجموع"}), h("td", {class: "n tn", text: fmt(P.goal)})]);
+  if (editMode) tot.appendChild(h("td"));
+  rows.push(tot);
+  return tableOf(["البند", "$"].concat(editMode ? [""] : []), rows);
+}
+function decisionCard(d) {
+  var o = decOpts(d), cost = decCost(d), isDone = d.chosen >= 0 && o[d.chosen];
+  var head = h("div", {class: "between", style: "margin-bottom:6px"}, [h("h3", {text: d.title}), h("div", {style: "display:flex;gap:4px;align-items:center"}, [chip(isDone ? "تم القرار" : "لسا", isDone ? "ok" : "warn")].concat(editMode ? [tool("تعديل القرار", P_EDIT, function () { editDecision(d); })] : []))]);
+  var list = h("div", {class: "decs", role: "radiogroup", "aria-label": d.title});
+  o.forEach(function (op, i) {
+    var sel = d.chosen === i;
+    list.appendChild(h("button", {type: "button", class: "opt", role: "radio", "aria-checked": sel ? "true" : "false", onclick: function () { upsert("decisions", Object.assign({}, d, {chosen: sel ? -1 : i})); }}, [
+      h("span", {class: "rd"}), h("span", {class: "ol"}, [h("b", {text: op.l}), op.n ? h("small", {text: op.n}) : null]), h("span", {class: "oc tn", text: op.c ? fmt(op.c) + " $" : "0"})]));
+  });
+  var kids = [head, d.question ? h("p", {class: "mut", style: "margin-bottom:10px", text: d.question}) : null, list];
+  if (cost > 0) kids.push(h("div", {class: "moneyline", style: "margin-top:10px"}, [h("span", {text: isDone ? "المعتمد" : "ما قررتوا: محسوب الأغلى"}), h("b", {class: "tn", text: fmt(cost) + " $"})]));
+  if (d.note) kids.push(h("div", {class: "noteb", style: "margin-top:10px"}, [h("p", {text: d.note})]));
+  return h("div", {class: "card", id: "dc-" + d.id}, kids);
+}
+function renderDecide() {
+  var P = phase1(), act = sumSav(), pc = Math.max(0, Math.min(100, P.goal ? act / P.goal * 100 : 0));
+  var top = $("decideTop"); top.replaceChildren();
+  top.appendChild(h("div", {class: "hero"}, [
+    h("span", {class: "lbl", text: "هدف المرحلة الأولى (سفرك + الخطبة)"}),
+    h("div", {class: "bigrow"}, [h("b", {class: "big", text: fmt(P.goal)}), h("span", {text: "دولار"})]),
+    h("h2", {text: "قررتوا " + P.decided + " من " + P.total + " قرارات"}),
+    h("p", {class: "desc", text: "لو اخترتوا الأرخص بكل قرار ≈ " + fmt(P.low) + " $. فيه هامش طوارئ " + P.buf + "%."}),
+    h("div", {class: "jr"}, [h("div", {class: "t"}, [h("span", {text: "ادخرنا " + fmt(act) + " $"}), h("span", {class: "tn", text: Math.round(pc) + "%"})]), h("div", {class: "bar"}, [h("i", {style: "width:" + pc + "%"})])]),
+    h("button", {type: "button", class: "btn white", onclick: editSaving, text: "سجّل ادخار"})
+  ]));
+  var dyn = $("decideDyn"); dyn.replaceChildren();
+  var ds = decSorted();
+  if (!ds.length) dyn.appendChild(h("div", {class: "card"}, [h("p", {class: "mut", text: "ما في قرارات لسا."})]));
+  ds.forEach(function (d) { dyn.appendChild(decisionCard(d)); });
+  if (editMode) dyn.appendChild(actionBtn("＋ قرار جديد", function () { editDecision(null); }));
+  dyn.appendChild(h("div", {class: "card"}, [h("h2", {text: "تفصيل مصاريف المرحلة الأولى"}), phase1Table(), addLineBtn("engage"), h("p", {class: "mut sm", style: "margin-top:8px", text: "القرار اللي ما انحسم بيتحسب بأغلى خيار فيه، حتى ما نتفاجأ. أرقام السفر تقديرية، بدّلوها بأسعار حقيقية."})]));
+  var uni = grpLines("uni").map(function (l) {
+    var tr = h("tr", null, [h("td", {text: l.label}), h("td", {text: l.a}), h("td", {text: l.b})]);
+    if (editMode) { var td = h("td"); td.appendChild(tool("تعديل", P_EDIT, function () { editLine("uni", l); })); td.appendChild(tool("حذف", P_DEL, function () { remove("lines", l.id); })); tr.appendChild(td); }
+    return tr;
+  });
+  dyn.appendChild(h("div", {class: "card"}, [h("h2", {text: "خطة مع جدول الجامعة"}), h("p", {class: "mut sm", style: "margin-bottom:8px", text: "مواعيد تقريبية. تأكدوا من تقويم الجامعة الرسمي وقسم الهندسة المدنية."}), tableOf(["الفترة", "الوضع", "شو نعمل"].concat(editMode ? [""] : []), uni), addLineBtn("uni")]));
+}
 function renderMoney() {
   var c = cur(), plan = model(c.F, c.post, c.rate), act = actualSeries(), T = target();
   $("flO").textContent = fmt(c.F) + " ل.ت"; $("postO").textContent = fmt(c.post) + " $"; $("rateO").textContent = c.rate;
   var gap = plan[39] - T, sg = (gap >= 0 ? "+" : "−") + fmt(Math.abs(gap));
   $("m29").textContent = fmt(plan[27]); $("m30").textContent = fmt(plan[39]); $("m3").textContent = sg;
+  $("l29").textContent = "متوقع " + ymLabel(27) + " ($)"; $("l30").textContent = "متوقع " + ymLabel(39) + " ($)";
   $("gapTile").className = "stat " + (gap >= 0 ? "ok" : gap > -1500 ? "warn" : "bad");
   chart(plan, act);
-  var started = NOW >= D("2027-03-01"), planNow = started ? plan[monthIdx(NOW)] : 0, total = sumSav(), diff = total - planNow;
+  var started = NOW >= startDate(), planNow = started ? plan[monthIdx(NOW)] : 0, total = sumSav(), diff = total - planNow, P1 = phase1();
   var top = $("moneyTop"); top.replaceChildren();
   top.appendChild(h("div", {class: "hero"}, [
     h("span", {class: "lbl", text: "ادّخرنا فعلياً"}),
     h("div", {class: "bigrow"}, [h("b", {class: "big", text: fmt(total)}), h("span", {text: "دولار"})]),
-    h("h2", {text: !started ? "لسا ما بلشنا" : (diff >= 0 ? "قدّام الخطة بـ " : "ورا الخطة بـ ") + fmt(Math.abs(diff)) + " $"}),
-    h("p", {class: "desc", text: started ? "المخطط لهالشهر: " + fmt(planNow) + " $" : "الخطة بتبدأ بـ Mar 2027، وأي ادخار قبلها بيتحسب إضافي."}),
+    h("h2", {text: !started ? "لسا ما بلّشنا حسب الخط" : (diff >= 0 ? "قدّام الخطة بـ " : "ورا الخطة بـ ") + fmt(Math.abs(diff)) + " $"}),
+    h("p", {class: "desc", text: (started ? "المخطط لهالشهر: " + fmt(planNow) + " $" : "خط الخطة بيبدأ من " + ymLabel(0) + " (بتغيّروه من الأرقام الأساسية).") + " · هدف المرحلة الأولى: " + fmt(P1.goal) + " $"}),
     h("button", {type: "button", class: "btn white", onclick: editSaving, text: "سجّل ادخار"})
   ]));
   var dyn = $("moneyDyn"); dyn.replaceChildren();
@@ -406,17 +498,14 @@ function renderMoney() {
   ])])]);
   var wed = wedLines().map(function (l) { return lineRow(l, [l.label, fmt(lineVal(l))]); });
   wed.push(h("tr", {class: "tot"}, [h("td", {text: "المجموع"}), h("td", {class: "n tn", text: fmt(T)})]));
-  var engL = grpLines("engage"), engTot = engL.reduce(function (a, l) { return a + num(l.a); }, 0);
-  var eng = engL.map(function (l) { return lineRow(l, [l.label + (l.m ? " (" + AR_MON[+l.m.slice(5, 7) - 1] + " " + l.m.slice(0, 4) + ")" : ""), fmt(num(l.a))]); });
-  eng.push(h("tr", {class: "tot"}, [h("td", {text: "المجموع"}), h("td", {class: "n tn", text: fmt(engTot)})]));
   var mon = grpLines("monthly").map(function (l) { return lineRow(l, [l.label, l.a, l.b]); });
   var inf = grpLines("infl").map(function (l) { return lineRow(l, [l.label, l.a, l.b, l.c]); });
   var det = h("details", {class: "more", id: "d-money"}, [h("summary", null, ["تفاصيل أكتر", h("span", {class: "caret"})]),
     h("div", {class: "body"}, [
-      h("div", null, [h("h3", {style: "margin-bottom:6px", text: "ثلاث حالات للفريلانس"}), tableOf(["الفريلانس", "2029", "2030", "الفرق"], rows)]),
+      h("div", null, [h("h3", {style: "margin-bottom:6px", text: "ثلاث حالات للفريلانس"}), tableOf(["الفريلانس", ymLabel(27), ymLabel(39), "الفرق"], rows)]),
       h("div", {class: "sub"}, [h("h3", {style: "margin-bottom:6px", text: "المهر"}), mahr, h("p", {class: "mut sm", style: "margin-top:6px", text: "الدينار مربوط بالدولار: 1 دينار ≈ " + jod + " $."}), editMode ? h("div", {style: "margin-top:8px"}, [actionBtn("تعديل الأرقام الأساسية", editSettings, true)]) : null]),
       h("div", {class: "sub"}, [h("h3", {style: "margin-bottom:6px", text: "المطلوب عند الزواج ($)"}), tableOf(["البند", "$"].concat(editMode ? [""] : []), wed), addLineBtn("wedding"),
-        h("h3", {style: "margin:14px 0 6px", text: "تكاليف الخطبة، من الادخار ($)"}), tableOf(["البند", "$"].concat(editMode ? [""] : []), eng), addLineBtn("engage")]),
+        h("h3", {style: "margin:14px 0 6px", text: "مصاريف المرحلة الأولى: سفرك + الخطبة ($)"}), phase1Table(), addLineBtn("engage"), h("p", {class: "mut sm", style: "margin-top:6px", text: "السفر والحفلة والخواتم وكتب الكتاب بتنحسم من تبويب القرارات."})]),
       h("div", {class: "sub"}, [h("h3", {style: "margin-bottom:6px", text: "الميزانية الشهرية (ألف ليرة، أسعار اليوم)"}), tableOf(["البند", "اليوم", "معاً"].concat(editMode ? [""] : []), mon), addLineBtn("monthly")]),
       h("div", {class: "sub"}, [h("h3", {style: "margin-bottom:6px", text: "الدخل المطلوب مع الغلاء (ألف ليرة شهرياً)"}), tableOf(["السنة", "الاحتياج", "الحد الأدنى", "الفجوة"].concat(editMode ? [""] : []), inf), addLineBtn("infl"),
         h("p", {class: "mut sm", style: "margin-top:6px", text: "دخلكم الإجمالي لازم يكون حوالي 2.5 ضعف الحد الأدنى. راتب مهندس جديد (60–90 ألف بأسعار 2026) مع الفريلانس بيغطي معظمها."})]),
@@ -536,7 +625,8 @@ var LINE_DEF = {
   wedding: {t: "بند مطلوب عند الزواج", f: [["label", "البند"], ["a", "المبلغ ($)", "number"]]},
   engage: {t: "تكلفة خطبة", f: [["label", "البند"], ["a", "المبلغ ($)", "number"], ["m", "الشهر اللي بتنصرف فيه", "month"]]},
   monthly: {t: "بند ميزانية", f: [["label", "البند"], ["a", "اليوم"], ["b", "معاً"]]},
-  infl: {t: "سطر الغلاء", f: [["label", "السنة"], ["a", "الاحتياج"], ["b", "الحد الأدنى"], ["c", "الفجوة"]]}
+  infl: {t: "سطر الغلاء", f: [["label", "السنة"], ["a", "الاحتياج"], ["b", "الحد الأدنى"], ["c", "الفجوة"]]},
+  uni: {t: "فترة دراسية", f: [["label", "الفترة"], ["a", "الوضع"], ["b", "شو نعمل"]]}
 };
 function editLine(g, l) {
   var d = LINE_DEF[g], mahr = l && l.m === "mahr";
@@ -550,6 +640,22 @@ function editLine(g, l) {
     },
     onDelete: (l && !mahr) ? function () { remove("lines", l.id); } : null});
 }
+function editDecision(d) {
+  openForm({title: d ? "تعديل القرار" : "قرار جديد", fields: [
+    {k: "title", label: "العنوان", val: d ? d.title : ""},
+    {k: "question", label: "السؤال", type: "area", rows: 2, val: d ? d.question : ""},
+    {k: "opts", label: "الخيارات (سطر لكل خيار: الاسم | التكلفة بالدولار | ملاحظة)", type: "area", rows: 7, val: d ? d.opts : "", ph: "سفرة وحدة | 1600 | تفاصيل"},
+    {k: "m", label: "الشهر اللي بتنصرف فيه (اختياري)", type: "month", val: d ? d.m : ""},
+    {k: "note", label: "ملاحظة", type: "area", rows: 2, val: d ? d.note : ""},
+    {k: "pos", label: "الترتيب (رقم)", type: "number", val: d ? d.pos : S.decisions.length + 1}],
+    onSave: function (v) {
+      if (!v.title.trim()) return "اكتبوا العنوان.";
+      var chosen = -1;
+      if (d && d.chosen >= 0) { var oldL = (decOpts(d)[d.chosen] || {}).l; decOpts({opts: v.opts}).forEach(function (x, i) { if (x.l === oldL) chosen = i; }); }
+      upsert("decisions", {id: d ? d.id : uid(), pos: num(v.pos), title: v.title.trim(), question: v.question, opts: v.opts, chosen: chosen, m: v.m || "", note: v.note});
+    },
+    onDelete: d ? function () { remove("decisions", d.id); } : null});
+}
 function editSaving() {
   var t = new Date(), ds = t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") + "-" + String(t.getDate()).padStart(2, "0");
   openForm({title: "تسجيل ادخار", fields: [{k: "amt", label: "المبلغ بالدولار", type: "number", val: "", ph: "مثلاً: 250"}, {k: "d", label: "التاريخ", type: "date", val: ds}],
@@ -562,12 +668,14 @@ function editSettings() {
     {k: "mahrDef", label: "المهر المؤخّر (دينار)", type: "number", val: cfg("mahrDef", 5000)},
     {k: "jodUsd", label: "الدينار بالدولار", type: "number", val: cfg("jodUsd", 1.41)},
     {k: "saveBase", label: "ادخار الراتب لحاله ($ شهرياً)", type: "number", val: cfg("saveBase", 110)},
+    {k: "startYM", label: "أول شهر ادخار (لخط الخطة والرسم)", type: "month", val: cfg("startYM", "2027-03"), hint: "التواريخ مرنة: غيّروه لما تعرفوا متى منبدأ."},
+    {k: "bufferPct", label: "هامش الطوارئ (%)", type: "number", val: cfg("bufferPct", 15)},
     {k: "freeTxt", label: "هدف الفريلانس (نص)", val: cfg("freeTxt", "15–20 ألف")},
     {k: "multTxt", label: "الدخل للعيش معاً (نص)", val: cfg("multTxt", "≈ 2.5×")},
     {k: "na", label: "اسم الأول (يظهر للثاني)", val: n.a || "هو"},
     {k: "nb", label: "اسم الثانية (يظهر للأول)", val: n.b || "هي"}],
     onSave: function (v) {
-      saveSettings({mahrAdv: num(v.mahrAdv), mahrDef: num(v.mahrDef), jodUsd: num(v.jodUsd) || 1.41, saveBase: num(v.saveBase), freeTxt: v.freeTxt, multTxt: v.multTxt, names: {a: v.na.trim() || "هو", b: v.nb.trim() || "هي"}});
+      saveSettings({mahrAdv: num(v.mahrAdv), mahrDef: num(v.mahrDef), jodUsd: num(v.jodUsd) || 1.41, saveBase: num(v.saveBase), startYM: v.startYM || "2027-03", bufferPct: num(v.bufferPct), freeTxt: v.freeTxt, multTxt: v.multTxt, names: {a: v.na.trim() || "هو", b: v.nb.trim() || "هي"}});
     }});
 }
 $("formSave").addEventListener("click", function () {
@@ -605,7 +713,7 @@ document.addEventListener("focusout", function () { setTimeout(function () { var
 if (window.visualViewport) visualViewport.addEventListener("resize", function () { if (visualViewport.height < window.innerHeight - 150) document.body.classList.add("kb"); });
 
 /* ---------- routing ---------- */
-var VIEWS = ["home", "plan", "money", "verify"], TITLE = {home: "اليوم", plan: "الخطة", money: "المال", verify: "نتأكد"};
+var VIEWS = ["home", "plan", "decide", "money", "verify"], TITLE = {home: "اليوم", plan: "الخطة", decide: "القرارات", money: "المال", verify: "نتأكد"};
 var pending = null;
 function route() {
   var hh = (location.hash || "#home").slice(1); if (VIEWS.indexOf(hh) < 0) hh = "home";
