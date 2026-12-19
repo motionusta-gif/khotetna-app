@@ -30,8 +30,8 @@ function D(s) { return new Date(s + "T00:00:00"); }
 var fmt = function (n) { return Math.round(n).toLocaleString("en-US"); };
 var NOW = new Date(); NOW.setHours(0, 0, 0, 0);
 function dayDiff(a, b) { return Math.round((b - a) / 86400000); }
-var AR_MON = ["كانون الثاني", "شباط", "آذار", "نيسان", "أيار", "حزيران", "تموز", "آب", "أيلول", "تشرين الأول", "تشرين الثاني", "كانون الأول"];
-var AR_DAY = ["الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
+var AR_MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var AR_DAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 function arDate(d) { return AR_MON[d.getMonth()] + " " + d.getFullYear(); }
 function num(v) { var n = parseFloat(String(v == null ? "" : v).replace(/,/g, "")); return isNaN(n) ? 0 : n; }
 function reduce() { try { return matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) { return false; } }
@@ -212,7 +212,7 @@ function lastEditText() {
   return "آخر تعديل: " + whoLabel(best.by) + " · " + ago;
 }
 function renderHome() {
-  $("todayD").textContent = AR_DAY[NOW.getDay()] + "، " + NOW.getDate() + " " + AR_MON[NOW.getMonth()] + " " + NOW.getFullYear();
+  $("todayD").textContent = AR_DAY[NOW.getDay()] + ", " + NOW.getDate() + " " + AR_MON[NOW.getMonth()] + " " + NOW.getFullYear();
   $("lastEdit").textContent = lastEditText();
   var box = $("homeDyn"); box.replaceChildren();
   var steps = stepsSorted();
@@ -253,7 +253,7 @@ function renderHome() {
   var ring = '<svg viewBox="0 0 92 92" aria-hidden="true"><circle class="bg" cx="46" cy="46" r="38"/><circle class="fg" cx="46" cy="46" r="38" stroke-dasharray="238.76" stroke-dashoffset="' + (238.76 * (1 - pc2 / 100)).toFixed(1) + '"/></svg>';
   var rg = h("div", {class: "ring", html: ring}); rg.appendChild(h("b", {class: "tn", text: Math.round(pc2) + "%"}));
   box.appendChild(h("div", {class: "card"}, [
-    h("div", {class: "between", style: "margin-bottom:12px"}, [h("h2", {style: "margin:0", text: "الادخار"}), chip(!started ? "بنبلش آذار 2027" : diff >= 0 ? "على المسار" : "ورا شوي", !started ? "" : diff >= 0 ? "ok" : (diff > -300 ? "warn" : "bad"))]),
+    h("div", {class: "between", style: "margin-bottom:12px"}, [h("h2", {style: "margin:0", text: "الادخار"}), chip(!started ? "نبدأ Mar 2027" : diff >= 0 ? "على المسار" : "ورا شوي", !started ? "" : diff >= 0 ? "ok" : (diff > -300 ? "warn" : "bad"))]),
     h("div", {class: "moneyrow"}, [rg, h("div", {style: "min-width:0"}, [
       h("div", {class: "tn", style: "font-size:22px;font-weight:800;line-height:1.2", text: fmt(act) + " $"}),
       h("div", {class: "mut sm", text: "من هدف " + fmt(T) + " $ عند الزواج"}),
@@ -376,7 +376,7 @@ function renderMoney() {
     h("span", {class: "lbl", text: "ادّخرنا فعلياً"}),
     h("div", {class: "bigrow"}, [h("b", {class: "big", text: fmt(total)}), h("span", {text: "دولار"})]),
     h("h2", {text: !started ? "لسا ما بلشنا" : (diff >= 0 ? "قدّام الخطة بـ " : "ورا الخطة بـ ") + fmt(Math.abs(diff)) + " $"}),
-    h("p", {class: "desc", text: started ? "المخطط لهالشهر: " + fmt(planNow) + " $" : "الخطة بتبلش بآذار 2027، وأي ادخار قبلها بيتحسب إضافي."}),
+    h("p", {class: "desc", text: started ? "المخطط لهالشهر: " + fmt(planNow) + " $" : "الخطة بتبدأ بـ Mar 2027، وأي ادخار قبلها بيتحسب إضافي."}),
     h("button", {type: "button", class: "btn white", onclick: editSaving, text: "سجّل ادخار"})
   ]));
   var dyn = $("moneyDyn"); dyn.replaceChildren();
@@ -498,7 +498,7 @@ function editStep(p) {
   openForm({title: p ? "تعديل الخطوة" : "خطوة جديدة", fields: [
     {k: "title", label: "اسم الخطوة", val: p ? p.title : ""},
     {k: "pos", label: "الترتيب (رقم)", type: "number", val: p ? p.pos : (S.steps.length + 1), hint: "الخطوات بتترتب حسب هالرقم."},
-    {k: "when_txt", label: "الفترة (نص)", val: p ? p.when_txt : "", ph: "مثلاً: آذار – حزيران 2027"},
+    {k: "when_txt", label: "الفترة (نص)", val: p ? p.when_txt : "", ph: "e.g. Mar – Jun 2027"},
     {k: "start_d", label: "بداية الخطوة", type: "date", val: p ? p.start_d : ""},
     {k: "end_d", label: "نهاية الخطوة", type: "date", val: p ? p.end_d : ""},
     {k: "goal", label: "الهدف", type: "area", rows: 2, val: p ? p.goal : ""},
